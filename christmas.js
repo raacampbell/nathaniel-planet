@@ -1,11 +1,13 @@
 /* Christmas on Nathaniel Planet. Live from the 14th of December to the 3rd of January (both days included, by the
    clock of whatever device it is running on). Outside those dates nothing in this file is built or drawn.
    Testing: add ?christmas=on to the address to see it at any time of year, or ?christmas=off to hide it.
+   ?christmas=fireworks shows it with the New Year fireworks.
 
    What it adds:
    - Santa's sleigh and nine reindeer flying round the planet, dropping presents by parachute (tap one to open it).
    - The North Pole workshop, a lit-up tree and a ring of fairy lights at every town, decorated trees, patches of snow,
      and Santa hats on the volcanoes, the cacti and the ice age snowmen.
+   - Fireworks over the towns, and night-time to see them by, on New Year's Eve and New Year's Day.
    - Over the screen: big snowflakes, snowdrifts that pile up in the bottom corners (tap them!), fairy lights and a robin.
    - A countdown under the title, a cracker button (jokes) and a bell button (plays Jingle Bells).
 
@@ -21,14 +23,19 @@
   'use strict';
 
   /* ------------------------------------------------------------------------------------------------ the dates */
-  const forced = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('christmas');   // 'on', 'off' or null
+  const forced = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('christmas');   // 'on', 'off', 'fireworks' or null
 
   // Is it Christmas time on this date? 14 December to 3 January, both included. (Months count from 0.)
   function isSeason(date) {
     const month = date.getMonth(), day = date.getDate();
     return (month === 11 && day >= 14) || (month === 0 && day <= 3);
   }
-  const isLive = () => forced === 'on' || (forced !== 'off' && isSeason(new Date()));
+  // Are there fireworks on this date? New Year's Eve and New Year's Day.
+  function isFireworksDay(date) {
+    const month = date.getMonth(), day = date.getDate();
+    return (month === 11 && day === 31) || (month === 0 && day === 1);
+  }
+  const isLive = () => forced === 'on' || forced === 'fireworks' || (forced !== 'off' && isSeason(new Date()));
 
   // The line under the title: how many sleeps are left until Christmas, and then until New Year.
   function countdownText(date) {
@@ -460,7 +467,7 @@ body.invading #xmasBar,body.bh-active #xmasBar,body.bh-active .label.xmas{displa
   /* -------------------------------------------------------------------------------------------- on the planet */
   /* Builds all the 3D things and returns { setVisible(on), step(t, dt), santa, workshop, dropPresent(), presents }. `ctx` holds: T, planetGroup, tickers,
      P (the planet's shape), K, TOWN_S, cities, volcanoes, mountains (directions), snowmen, treeSets, toon, withInk, inkMat, mergeParts, makeBaker,
-     partShader, placeOnSurface, renderer, camera, pickables, addLabel, select, snow (shader value), and getAge(). */
+     partShader, placeOnSurface, renderer, camera, pickables, addLabel, select, snow (shader value), lights (the sun and the all-round light), and getAge(). */
   function makeWorld(ctx) {
     const { T, K, toon, withInk, placeOnSurface, cities } = ctx;
     const world = new T.Group();                  // everything Christmassy that stands on or flies round the planet
@@ -877,6 +884,91 @@ body.invading #xmasBar,body.bh-active #xmasBar,body.bh-active .label.xmas{displa
       }
     }
 
+    /* --- New Year fireworks: rockets whizz up from the towns and burst into balls, rings and hearts --- */
+    const SPARKS = 1500, BURST_HEIGHT = 0.1;
+    const sparkData = { position: new Float32Array(SPARKS * 3), color: new Float32Array(SPARKS * 3), size: new Float32Array(SPARKS), alpha: new Float32Array(SPARKS) };
+    const sparkVelocity = new Float32Array(SPARKS * 3), sparkLife = new Float32Array(SPARKS), sparkFullLife = new Float32Array(SPARKS).fill(1);
+    const fireworkGeometry = new T.BufferGeometry(), fireworkMaterial = ctx.partShader(T.AdditiveBlending);
+    for (const name in sparkData) fireworkGeometry.setAttribute(name, new T.BufferAttribute(sparkData[name], sparkData[name].length / SPARKS));
+    const fireworkPoints = new T.Points(fireworkGeometry, fireworkMaterial);
+    fireworkPoints.frustumCulled = false;
+    fireworkPoints.visible = false;
+    world.add(fireworkPoints);
+    const rockets = [], outward = new T.Vector3(), cameraDirection = new T.Vector3(), noMovement = new T.Vector3();      // rockets: { n, height, color, trail } for each one on its way up
+    let nextSpark = 0, untilNextRocket = 0;
+    // Lights one spark at `position`, moving at `velocity`, which fades out over `life` seconds. The oldest spark is reused.
+    function addSpark(position, velocity, color, size, life) {
+      const i = nextSpark = (nextSpark + 1) % SPARKS;
+      position.toArray(sparkData.position, i * 3);
+      velocity.toArray(sparkVelocity, i * 3);
+      color.toArray(sparkData.color, i * 3);
+      sparkData.size[i] = size;
+      sparkLife[i] = sparkFullLife[i] = life;
+    }
+    // Sends up a rocket from a random town on the side of the planet facing the camera (or from a snowman in the ice age).
+    function launchRocket() {
+      cameraDirection.copy(ctx.camera.position).normalize();
+      const places = (ctx.getAge() === 'ice' ? ctx.snowmen : cities).filter(place => place.n.dot(cameraDirection) > 0.25);
+      if (!places.length) return;
+      places.sort((a, b) => b.n.dot(cameraDirection) - a.n.dot(cameraDirection));
+      const place = places[Math.random() < 0.35 ? 0 : Math.floor(Math.random() * places.length)];       // a third come from the place nearest the middle of the view
+      const n = spotNear(place.n, tangents(place.n), Math.random() * 6.283, Math.random() * (place.Rw || 0.05));
+      rockets.push({ n, height: 0, top: BURST_HEIGHT * randomBetween(0.8, 1.4), color: bulbColors[Math.floor(Math.random() * 5)], trail: 0 });
+    }
+    // The bang: throws out sparks from `centre` in one of three shapes. Rings and hearts lie flat to the ground, so they show from above.
+    function burst(centre, n, color) {
+      const [right, up] = tangents(n), shape = Math.random(), velocity = new T.Vector3(), white = new T.Color(WHITE);
+      // Bigger when seen from far away, so that they show up on the whole planet without swamping a close-up view.
+      const zoom = Math.min(1, Math.max(0.4, (ctx.camera.position.length() - 1) / 1.6)), speed = randomBetween(0.17, 0.26) * zoom;
+      // Hearts are drawn against the camera's own up and right, so that they are never upside down.
+      if (shape > 0.75) { up.set(0, 1, 0).applyQuaternion(ctx.camera.quaternion); right.set(1, 0, 0).applyQuaternion(ctx.camera.quaternion); }
+      const count = shape < 0.5 ? 85 : 52;
+      for (let i = 0; i < count; i++) {
+        const around = i / count * 6.283;
+        if (shape < 0.5) velocity.set(randomBetween(-1, 1), randomBetween(-1, 1), randomBetween(-1, 1)).normalize().multiplyScalar(randomBetween(0.75, 1));
+        else if (shape <= 0.75) velocity.copy(right).multiplyScalar(Math.cos(around)).addScaledVector(up, Math.sin(around));
+        else velocity.copy(right).multiplyScalar(Math.sin(around) ** 3).addScaledVector(up, (13 * Math.cos(around) - 5 * Math.cos(2 * around) - 2 * Math.cos(3 * around) - Math.cos(4 * around)) / 16);
+        addSpark(centre, velocity.multiplyScalar(speed), shape < 0.75 && i % 4 === 0 ? white : color, randomBetween(0.055, 0.085) * zoom, randomBetween(1.3, 2.1));
+      }
+    }
+    // Night falls for the fireworks, so that they (and the fairy lights) glow. `darkness` goes from 0 (day) to 1 (night) and back.
+    const dayLights = ctx.lights.map(light => ({ light, intensity: light.intensity, color: light.color.clone() })), moonlight = new T.Color(0x8fa8ff);
+    let darkness = 0;
+    function setDarkness(amount) {
+      darkness = amount;
+      for (const { light, intensity, color } of dayLights) { light.intensity = intensity * (1 - 0.6 * darkness); light.color.copy(color).lerp(moonlight, darkness); }
+    }
+    function stepFireworks(dt) {
+      const isParty = forced === 'fireworks' || isFireworksDay(new Date());
+      if (darkness !== (isParty ? 1 : 0)) setDarkness(Math.min(1, Math.max(0, darkness + (isParty ? dt : -dt) / 2.5)));
+      if (!isParty && !fireworkPoints.visible) return;
+      fireworkMaterial.uniforms.uScale.value = sparkleMaterial.uniforms.uScale.value;
+      untilNextRocket -= dt;
+      if (isParty && untilNextRocket <= 0) { launchRocket(); untilNextRocket = randomBetween(0.12, 0.5); }
+      for (let i = rockets.length - 1; i >= 0; i--) {
+        const rocket = rockets[i];
+        rocket.height += dt * 0.11;
+        outward.copy(rocket.n).multiplyScalar(1 + rocket.height);
+        for (rocket.trail += dt * 40; rocket.trail >= 1; rocket.trail--) addSpark(outward, noMovement, sparkleColors[0], 0.028, 0.45);
+        if (rocket.height >= rocket.top) { burst(outward, rocket.n, rocket.color); rockets.splice(i, 1); }
+      }
+      let alight = 0;
+      for (let i = 0; i < SPARKS; i++) {
+        if (sparkLife[i] <= 0) { sparkData.alpha[i] = 0; continue; }
+        alight++;
+        sparkLife[i] -= dt;
+        const remaining = Math.max(0, sparkLife[i] / sparkFullLife[i]);
+        sparkData.alpha[i] = Math.min(1, remaining * 2) * (remaining < 0.5 ? 0.7 + 0.3 * Math.sin(sparkLife[i] * 40 + i) : 1);     // twinkles as it goes out
+        for (let axis = 0; axis < 3; axis++) {
+          const k = i * 3 + axis;
+          sparkVelocity[k] -= (sparkVelocity[k] * 1.3 + sparkData.position[k] * 0.012) * dt;       // air slows it, and it sinks toward the planet
+          sparkData.position[k] += sparkVelocity[k] * dt;
+        }
+      }
+      fireworkPoints.visible = isParty || alight > 0 || rockets.length > 0;         // let the last ones finish before switching off
+      for (const name in sparkData) fireworkGeometry.attributes[name].needsUpdate = true;
+    }
+
     /* --- hats! --- */
     // The two volcanoes wear Santa hats. An eruption blows the hat into the air, where it spins on the lava until it can settle again.
     const volcanoHats = ctx.volcanoes.filter(volcano => !volcano.api).map(volcano => {
@@ -932,6 +1024,7 @@ body.invading #xmasBar,body.bh-active #xmasBar,body.bh-active .label.xmas{displa
     // Shows or hides the whole lot. The patches of snow on the ground fade in and out (see `snow` in index.html).
     function setVisible(on) {
       world.visible = on;
+      if (!on) setDarkness(0);
       ctx.snow.target = on ? 1 : 0;
       for (const tree of festiveTrees) tree.mesh.geometry = on ? tree.festive : tree.normal;
       for (const { hat } of volcanoHats) hat.visible = on;
@@ -943,10 +1036,11 @@ body.invading #xmasBar,body.bh-active #xmasBar,body.bh-active .label.xmas{displa
       stepSanta(t, dt);
       stepPresents(t, dt);
       stepLights(t);
+      stepFireworks(dt);
       stepVolcanoHats(t, dt);
       elves.forEach((elf, i) => { elf.position.y = 0.05 + Math.abs(Math.sin(t * 4 + i * 1.3)) * 0.22; elf.rotation.y = Math.sin(t * 0.8 + i * 2) * 1.2; });
     }
-    return { setVisible, step, santa, workshop, presents, dropPresent };
+    return { setVisible, step, santa, workshop, presents, dropPresent, fireworksShowing: () => fireworkPoints.visible };     // the last one is for testing
   }
 
   /* ---------------------------------------------------------------------------------------- switching it on and off */
@@ -1018,5 +1112,5 @@ body.invading #xmasBar,body.bh-active #xmasBar,body.bh-active .label.xmas{displa
     };
   }
 
-  root.NPChristmas = { isSeason, countdownText, setup };
+  root.NPChristmas = { isSeason, isFireworksDay, countdownText, setup };
 })(typeof window !== 'undefined' ? window : globalThis);

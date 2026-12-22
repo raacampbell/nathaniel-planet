@@ -154,7 +154,8 @@ scene.add(camera);
 const sun = new T.DirectionalLight(0xffffff, 0.62);
 sun.position.set(-2, 2.2, 3);
 camera.add(sun);
-scene.add(new T.AmbientLight(0xffffff, 0.66));
+const ambient = new T.AmbientLight(0xffffff, 0.66);
+scene.add(ambient);
 
 const controls = new T.OrbitControls(camera, canvas);
 controls.enablePan = false;
@@ -3572,7 +3573,7 @@ function build() {
   /* ---------- Christmas (14 December to 3 January only, see christmas.js) ---------- */
   // Everything christmas.js needs from this page. It decides for itself whether it is Christmas.
   const christmas = NPChristmas.setup({ T, planetGroup, tickers, P, K, TOWN_S, cities, volcanoes, mountains: mtnN, snowmen, treeSets, toon, withInk, inkMat, mergeParts, makeBaker, partShader, placeOnSurface,
-    renderer, camera, canvas, pickables, addLabel, snow, getAge: () => AGE, select: (kind, thing) => select(kind, thing),
+    renderer, camera, canvas, pickables, addLabel, snow, lights: [sun, ambient], getAge: () => AGE, select: (kind, thing) => select(kind, thing),
     showCard: (title, text, picture) => { world.clearBoat(false); delete card.dataset.boat; showCard(title, text, picture); } });
 
   /* UI lists: a city button and a wonder button, each opening its own list */
