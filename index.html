@@ -110,6 +110,7 @@
 <script src="city-gen.js"></script>
 <script src="invasion.js"></script>
 <script src="blackhole.js"></script>
+<script src="christmas.js"></script>
 <script>
 (function () {
 'use strict';
@@ -407,6 +408,18 @@ function build() {
   // and eased toward `frostTarget` a little every frame so travelling to or from the ice age fades rather than snaps.
   const frost = { value: 0 };
   let frostTarget = 0;
+  // Christmas (see christmas.js): patches of snow on the land, 0 = none, 1 = all there. Eased toward `target` like the frost.
+  const snow = { value: 0, target: 0 };
+  // Shader code shared by the planet and the detail tiles: paints cartoon patches of snow on `color` at direction `q`, more of them
+  // toward the poles. The sea is left alone; it is recognised by being bluer than it is red.
+  const SNOW_GLSL = `uniform float uSnow;
+    vec3 addSnow(vec3 color, vec3 q) {
+      float patches = sin(q.x * 15.0 + sin(q.y * 9.0)) * sin(q.y * 17.0 + sin(q.z * 11.0)) + sin(q.z * 16.0 + 1.0 + sin(q.x * 10.0)) * sin(q.x * 13.0 + q.y * 14.0)
+                    + 0.5 * sin(q.x * 43.0 + 1.3 * sin(q.z * 31.0)) * sin(q.y * 47.0 + q.z * 39.0) + 0.2 * sin(q.x * 130.0 + q.y * 90.0) * sin(q.z * 140.0 - q.y * 80.0);
+      float covered = smoothstep(0.0, 0.12, patches * 0.8 + (abs(q.y) - 0.5) * 1.7 - 1.0 + uSnow);
+      float land = 1.0 - smoothstep(0.02, 0.12, color.b - color.r);
+      return mix(color, vec3(0.95, 0.98, 1.0), covered * land * uSnow * 0.88);
+    }`;
   const planetMat = new T.MeshLambertMaterial({ map: null });
   const wave = { time: { value: 0 }, mask: { value: null } };   // shared with the shader: animation time, and where on the sea waves may be drawn
   // Adds animated white wave marks to the planet's normal shading, only where the wave mask says there is open sea.
@@ -414,9 +427,10 @@ function build() {
     shader.uniforms.uTime = wave.time;
     shader.uniforms.uMask = wave.mask;
     shader.uniforms.uFrost = frost;
+    shader.uniforms.uSnow = snow;
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vObj;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position;');
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vObj; uniform float uTime; uniform sampler2D uMask; uniform float uFrost;')
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vObj; uniform float uTime; uniform sampler2D uMask; uniform float uFrost;\n' + SNOW_GLSL)
       .replace('#include <map_fragment>', `#include <map_fragment>
       {
         vec3 q = normalize(vObj);
@@ -435,6 +449,7 @@ function build() {
           float swell = (w1 + w2) * 0.014;
           diffuseColor.rgb = mix(diffuseColor.rgb + swell, vec3(0.86, 0.97, 1.0), clamp(crest, 0.0, 1.0) * 0.55 * m * (1.0 - uFrost));
         }
+        diffuseColor.rgb = addSnow(diffuseColor.rgb, q);
         // Ice age: blend toward white-ish land and pale-blue frozen sea, keeping a little of the original detail.
         vec3 frozenColor = mix(vec3(0.94, 0.97, 1.0), vec3(0.70, 0.86, 0.97), smoothstep(0.0, 0.6, m));
         diffuseColor.rgb = mix(diffuseColor.rgb, frozenColor, uFrost * 0.97);
@@ -1189,7 +1204,7 @@ function build() {
   townPrep.forEach(tp => townGroup.add(buildTown(tp, 'steam')));
 
   /* trees, bushes and cacti: instanced */
-  // Each set: { m: the trees' mesh, ink: their outline mesh, arr: [{ n, b }] positions and biomes, mats/imats: their original matrices }.
+  // Each set: { kind: 'round' | 'pine' | 'cact', m: the trees' mesh, ink: their outline mesh, arr: [{ n, b }] positions and biomes, mats/imats: their original matrices }.
   const treeSets = [];
   // Hides (scales to zero) every tree that would be inside a town in this age, or near the space-age launch site; shows the rest.
   function clearTrees(age) {
@@ -1252,7 +1267,7 @@ function build() {
       });
       planetGroup.add(mesh, ink);
       treeSets.push({
-        m: mesh, ink, arr,
+        kind, m: mesh, ink, arr,
         mats: Array.from({ length: arr.length }, (_, i) => { const matrix = new T.Matrix4(); mesh.getMatrixAt(i, matrix); return matrix; }),
         imats: Array.from({ length: arr.length }, (_, i) => { const matrix = new T.Matrix4(); ink.getMatrixAt(i, matrix); return matrix; }),
       });
@@ -3355,7 +3370,7 @@ function build() {
       model.scale.setScalar(snowScale);
       placeOnSurface(model, site.n, 1.0, snowRandom() * 6);
       iceGroup.add(model);
-      const snowman = { ...definition, n: site.n.clone() };
+      const snowman = { ...definition, n: site.n.clone(), model };
       // An invisible sphere round the snowman that you can click or tap.
       const hitSphere = new T.Mesh(new T.SphereGeometry(1, 8, 6), new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
       hitSphere.position.copy(site.n).multiplyScalar(1 + 2 * snowScale);
@@ -3504,7 +3519,10 @@ function build() {
     cityBtn.innerHTML = frozen ? SNOWMAN_BUTTON_ICON : cityButtonIcon;
     cityBtn.title = cityBtn.ariaLabel = frozen ? 'Snowmen' : 'Cities';
   }
-  tickers.push((t, dt) => { frost.value += (frostTarget - frost.value) * Math.min(1, dt * 2.5); });
+  tickers.push((t, dt) => {
+    frost.value += (frostTarget - frost.value) * Math.min(1, dt * 2.5);
+    snow.value += (snow.target - snow.value) * Math.min(1, dt * 1.5);
+  });
 
   /* --- switching ages --- */
   const ageMsg = document.getElementById('ageMsg');   // the "Travelling to the ..." message
@@ -3551,6 +3569,12 @@ function build() {
   const startBlackHole = () => { if (!blackHole && AGE === 'space') blackHole = NPBlackHole.start(bhCtx); };
   document.getElementById('blackHoleBtn').onclick = () => { if (AGE === 'space' && !blackHole && NPBlackHole.unlocked()) NPBlackHole.confirm(startBlackHole); };
 
+  /* ---------- Christmas (14 December to 3 January only, see christmas.js) ---------- */
+  // Everything christmas.js needs from this page. It decides for itself whether it is Christmas.
+  const christmas = NPChristmas.setup({ T, planetGroup, tickers, P, K, TOWN_S, cities, volcanoes, mountains: mtnN, snowmen, treeSets, toon, withInk, inkMat, mergeParts, makeBaker, partShader, placeOnSurface,
+    renderer, camera, canvas, pickables, addLabel, snow, getAge: () => AGE, select: (kind, thing) => select(kind, thing),
+    showCard: (title, text, picture) => { world.clearBoat(false); delete card.dataset.boat; showCard(title, text, picture); } });
+
   /* UI lists: a city button and a wonder button, each opening its own list */
   const list = document.getElementById('places'), cityBtn = document.getElementById('cityBtn'), wonderBtn = document.getElementById('wonderBtn');
   // The three drop-down lists: Cities, Wonders (volcanoes, storms and, in the space age, the launch pad and station) and Travel in time.
@@ -3565,6 +3589,7 @@ function build() {
       btn: wonderBtn, title: 'Wonders',
       get items() {
         return [
+          ...christmas.places(),
           ...volcanoes.map(volcano => [volcano.name, () => select('volcano', volcano)]),
           ...storms.map(storm => [storm.name, () => select('storm', storm)]),
           ...(AGE === 'steam' && castle ? [['🏰 ' + castle.name, () => select('castle', castle)]] : []),
@@ -3670,8 +3695,12 @@ function build() {
         // Frozen like the planet underneath. Tiles have no sea mask, so "sea" is guessed from the colour being bluer than red.
         tileMaterial.onBeforeCompile = shader => {
           shader.uniforms.uFrost = frost;
-          shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uFrost;')
+          shader.uniforms.uSnow = snow;
+          shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vObj;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position;');
+          shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vObj; uniform float uFrost;\n' + SNOW_GLSL)
             .replace('#include <map_fragment>', `#include <map_fragment>
+            diffuseColor.rgb = addSnow(diffuseColor.rgb, normalize(vObj));
             vec3 frozenColor = mix(vec3(0.94, 0.97, 1.0), vec3(0.70, 0.86, 0.97), smoothstep(0.02, 0.25, diffuseColor.b - diffuseColor.r));
             diffuseColor.rgb = mix(diffuseColor.rgb, frozenColor, uFrost * 0.97);`);
         };
@@ -3731,7 +3760,7 @@ function build() {
   world = { P, cities, volcanoes, storms, boats, selectBoat, clearBoat, boatSelected: () => !!selectedBoat };
   // Debugging: add ?debug to the address to reach the world from the browser console as window.__np.
   if (new URLSearchParams(location.search).has('debug')) window.__np = { invade: () => { startInvasion(); return invasion; }, setAge: a => setAge(a), launch, satellites, countries, camera, controls, scene, planetGroup, boats, storms, volcanoes, cities, rail, T, tilted: () => tiltedMat,
-    blackHole: () => { startBlackHole(); return blackHole; }, station, tickers, snowmen, castle: () => castle };
+    blackHole: () => { startBlackHole(); return blackHole; }, station, tickers, snowmen, castle: () => castle, christmas };
   // Debugging: ?go=volcano | volcano2 | volcano3 | storm | storm2 | city3 | boat2 jumps straight to that thing (and ?d= sets the camera distance).
   const goTarget = new URLSearchParams(location.search).get('go');
   if (goTarget) setTimeout(() => {
@@ -4109,6 +4138,7 @@ function select(kind, c) {
   else if (kind === 'castle') { n = c.n; dist = 1.35; showCard(c.name, CASTLE_LINES, drawCastleCloseup); }
   else if (kind === 'lake') { n = c.n; dist = 1.4; showCard(c.name, LAKE_LINES); }
   else if (kind === 'snowman') { n = c.n; dist = 1.3; showCard(c.name, c.lines, (context, t) => drawSnowmanCloseup(context, t, c)); }
+  else if (kind === 'xmas') { const found = c.tap(); n = c.n; dist = c.dist; showCard(found.title, found.text, found.picture); }    // Santa, his workshop or a present
   setFocus(n, dist);
 }
 /* ---------- focus: a tapped thing is centred and stays centred (moving things are followed) ---------- */
@@ -4255,7 +4285,7 @@ requestAnimationFrame(() => setTimeout(() => {
 // Works by fetching every file of the site and comparing a hash of each with the hash from when this page loaded.
 // A difference means a new version has been published (the repository is served by GitHub Pages).
 (() => {
-  const FILES = ['index.html', 'planet-gen.js', 'planet-worker.js', 'planet-tile.js', 'planet-tile-worker.js', 'city-gen.js', 'invasion.js', 'blackhole.js', 'manifest.webmanifest'];
+  const FILES = ['index.html', 'planet-gen.js', 'planet-worker.js', 'planet-tile.js', 'planet-tile-worker.js', 'city-gen.js', 'invasion.js', 'blackhole.js', 'christmas.js', 'manifest.webmanifest'];
   const button = document.getElementById('updBtn'), message = document.getElementById('updMsg');
   // base: the signature of the files this page was loaded with; available: a newer version exists; busy: a check or update is running.
   let base = null, available = false, busy = false, lastCheck = 0, messageTimer = 0;

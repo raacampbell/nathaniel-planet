@@ -1,10 +1,10 @@
 /* Tiny offline cache so the installed app opens without a network. */
-const CACHE = 'nathaniel-planet-v5';
+const CACHE = 'nathaniel-planet-v6';
 
 // Files saved on install so the app can start offline.
 const FILES = [
   './', './index.html', './planet-gen.js', './planet-worker.js', './planet-tile.js', './planet-tile-worker.js',
-  './city-gen.js', './invasion.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
+  './city-gen.js', './invasion.js', './christmas.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js',
   'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js',
 ];
